@@ -1,0 +1,49 @@
+{
+  "name": "stockpilot-backend",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx --env-file=.env --watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "migrate": "node-pg-migrate --config-file migrate.config.js up",
+    "migrate:down": "node-pg-migrate --config-file migrate.config.js down",
+    "test": "dotenv -e .env.test -- vitest run",
+    "test:watch": "dotenv -e .env.test -- vitest",
+    "lint": "eslint src/**/*.ts",
+    "typecheck": "tsc --noEmit",
+    "validate:openapi": "tsx scripts/validate-openapi.ts"
+  },
+  "dependencies": {
+    "bcrypt": "^6.0.0",
+    "bullmq": "^5.79.2",
+    "express": "5.2.1",
+    "ioredis": "^5.6.1",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.2.0",
+    "node-pg-migrate": "^7.8.3",
+    "nodemailer": "^9.0.3",
+    "pg": "^8.16.0",
+    "xlsx": "^0.18.5",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/bcrypt": "^6.0.0",
+    "@types/express": "^5.0.3",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.1.0",
+    "@types/node": "^24.0.0",
+    "@types/nodemailer": "^8.0.1",
+    "@types/pg": "^8.15.4",
+    "@types/supertest": "^7.2.0",
+    "@typescript-eslint/eslint-plugin": "^8.0.0",
+    "@typescript-eslint/parser": "^8.0.0",
+    "dotenv-cli": "^11.0.0",
+    "eslint": "^9.0.0",
+    "openapi-schema-validator": "^12.1.3",
+    "supertest": "^7.2.2",
+    "tsx": "^4.19.4",
+    "typescript": "5.9.3",
+    "vitest": "^3.2.3"
+  }
+}
