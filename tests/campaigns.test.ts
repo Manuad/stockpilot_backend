@@ -388,7 +388,7 @@ describe('Story 8.3 — POST /api/v1/campaigns/images', () => {
       .attach('image', minPng, { filename: 'test.png', contentType: 'image/png' });
 
     expect(res.status).toBe(201);
-    expect(res.body.data.url).toMatch(/^\/uploads\/campaigns\/.+\.png$/);
+    expect(res.body.data.url).toMatch(/^https?:\/\/.+\/uploads\/campaigns\/.+\.png$/);
   });
 });
 

@@ -3,10 +3,31 @@ import { kanbanCardRepository } from '../repositories/kanban-card.repository.js'
 import { inventoryItemRepository } from '../repositories/inventory-item.repository.js';
 import { auditLogRepository } from '../repositories/audit-log.repository.js';
 import { clientRepository } from '../repositories/client.repository.js';
+import { tierRepository } from '../repositories/tier.repository.js';
 import { emailQueueService } from './email-queue.service.js';
 import { composeOrderCreatedEmail } from './email-composer.js';
 import { notificationService } from './notification.service.js';
 import type { KanbanCard } from '../models/kanban-card.model.js';
+
+function applyDiscount(price: number, discountPct: number): number {
+  return Math.round(price * (1 - discountPct / 100) * 100) / 100;
+}
+
+function applyMarkup(cost: number, markupPct: number): number {
+  return Math.round(cost * (1 + markupPct / 100) * 100) / 100;
+}
+
+function resolveUnitPrice(
+  inv: { price: number; cost: number },
+  tier: { fixedDiscountPercentage: number; markupPercentage: number } | null,
+): { unitPrice: number; unitPriceAfterDiscount: number; appliedCost: number | null; appliedMarkup: number | null } {
+  if (tier && tier.markupPercentage > 0 && inv.cost > 0) {
+    const finalPrice = applyMarkup(inv.cost, tier.markupPercentage);
+    return { unitPrice: inv.price, unitPriceAfterDiscount: finalPrice, appliedCost: inv.cost, appliedMarkup: tier.markupPercentage };
+  }
+  const discountPct = tier?.fixedDiscountPercentage ?? 0;
+  return { unitPrice: inv.price, unitPriceAfterDiscount: applyDiscount(inv.price, discountPct), appliedCost: null, appliedMarkup: null };
+}
 
 export interface B2bOrderItem {
   sku: string;
@@ -20,6 +41,8 @@ export interface B2bOrderItemResult {
   requestedQuantity: number;
   confirmedQuantity: number;
   isBlocked: boolean;
+  unitPrice: number;
+  unitPriceAfterDiscount: number;
 }
 
 export interface B2bOrderResult {
@@ -64,6 +87,11 @@ export const orderService = {
         const cardRepo = kanbanCardRepository(client);
         const itemRepo = inventoryItemRepository(client);
         const auditRepo = auditLogRepository(client);
+        const tierRepo = tierRepository(client);
+
+        const clientTier = externalClientId
+          ? await tierRepo.findByClientId(tenantId, externalClientId)
+          : null;
 
         const resolvedItems: B2bOrderItemResult[] = [];
         let orderIsBlocked = false;
@@ -78,6 +106,7 @@ export const orderService = {
                 { code: 'VALIDATION_ERROR', status: 400 },
               );
             }
+            const { unitPrice, unitPriceAfterDiscount } = resolveUnitPrice(inventoryItem, clientTier);
             resolvedItems.push({
               sku: inventoryItem.sku,
               name: inventoryItem.name,
@@ -85,6 +114,8 @@ export const orderService = {
               requestedQuantity: req.quantity,
               confirmedQuantity: req.quantity,
               isBlocked: false,
+              unitPrice,
+              unitPriceAfterDiscount,
             });
           }
         } else {
@@ -111,6 +142,7 @@ export const orderService = {
             const isBlocked = confirmedQuantity === 0;
             if (isBlocked) orderIsBlocked = true;
 
+            const { unitPrice, unitPriceAfterDiscount } = resolveUnitPrice(inventoryItem, clientTier);
             resolvedItems.push({
               sku: inventoryItem.sku,
               name: inventoryItem.name,
@@ -118,6 +150,8 @@ export const orderService = {
               requestedQuantity: req.quantity,
               confirmedQuantity,
               isBlocked,
+              unitPrice,
+              unitPriceAfterDiscount,
             });
           }
         }
@@ -132,6 +166,8 @@ export const orderService = {
           quantity: i.confirmedQuantity,
           requestedQuantity: i.requestedQuantity,
           isBlocked: i.isBlocked,
+          unitPrice: i.unitPrice,
+          unitPriceAfterDiscount: i.unitPriceAfterDiscount,
         }));
 
         const card = await cardRepo.insert(tenantId, {
@@ -230,6 +266,7 @@ export const orderService = {
         const cardRepo = kanbanCardRepository(client);
         const itemRepo = inventoryItemRepository(client);
         const auditRepo = auditLogRepository(client);
+        const tierRepo = tierRepository(client);
 
         const card = await cardRepo.getById(tenantId, cardId);
         if (!card) {
@@ -242,9 +279,13 @@ export const orderService = {
           );
         }
 
+        const clientTier = card.externalClientId
+          ? await tierRepo.findByClientId(tenantId, card.externalClientId)
+          : null;
+
         const adjustments: ConfirmQuoteAdjustment[] = [];
         let orderIsBlocked = false;
-        const resolvedItems: Array<{ itemId: string; name: string; quantity: number; requestedQuantity: number; isBlocked: boolean }> = [];
+        const resolvedItems: Array<{ itemId: string; name: string; quantity: number; requestedQuantity: number; isBlocked: boolean; unitPrice: number; unitPriceAfterDiscount: number }> = [];
 
         for (const reqItem of items) {
           const inventoryItem = await itemRepo.findById(tenantId, reqItem.itemId);
@@ -276,12 +317,15 @@ export const orderService = {
             });
           }
 
+          const { unitPrice, unitPriceAfterDiscount } = resolveUnitPrice(inventoryItem, clientTier);
           resolvedItems.push({
             itemId: inventoryItem.id,
             name: inventoryItem.name,
             quantity: confirmedQuantity,
             requestedQuantity: reqItem.quantity,
             isBlocked,
+            unitPrice,
+            unitPriceAfterDiscount,
           });
         }
 
@@ -387,6 +431,7 @@ async function enqueueOrderCreatedEmailAsync(
       name: i.name,
       quantity: i.confirmedQuantity,
       requestedQuantity: i.requestedQuantity,
+      unitPriceAfterDiscount: i.unitPriceAfterDiscount,
     }));
     const { subject, body } = composeOrderCreatedEmail(orderNumber, tenantName, items);
     await emailQueueService.enqueueEmail({ tenantId, to: email, subject, body, orderId });

@@ -3,6 +3,33 @@ import type { Request, Response, NextFunction } from 'express';
 import * as clientService from '../services/client.service.js';
 import type { CreateExternalClientDto, UpdateExternalClientDto } from '../models/client.model.js';
 
+export async function approveTier(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await clientService.approveTierSuggestion(req.tenant!.id, req.tenant!.actorId, req.params['id'] as string);
+    res.json({ data: result });
+  } catch (e) {
+    next(e);
+  }
+}
+
+export async function rejectTier(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await clientService.rejectTierSuggestion(req.tenant!.id, req.tenant!.actorId, req.params['id'] as string);
+    res.json({ data: result });
+  } catch (e) {
+    next(e);
+  }
+}
+
+export async function getPendingTierSuggestion(req: Request, res: Response, next: NextFunction) {
+  try {
+    const suggestion = await clientService.getPendingTierSuggestion(req.tenant!.id, req.params['id'] as string);
+    res.json({ data: suggestion });
+  } catch (e) {
+    next(e);
+  }
+}
+
 const paymentModeValues = ['prepaid', 'credit'] as const;
 
 const createSchema = z.object({
@@ -30,6 +57,7 @@ const updateSchema = z.object({
   paymentMode: z.enum(paymentModeValues).optional(),
   notes: z.string().max(2000).optional(),
   isActive: z.boolean().optional(),
+  customerTierId: z.string().uuid().nullable().optional(),
 });
 
 export async function listClients(req: Request, res: Response, next: NextFunction) {
@@ -81,6 +109,8 @@ export async function createClient(req: Request, res: Response, next: NextFuncti
   }
 }
 
+const EMAIL_WRITE_ROLES = new Set(['admin', 'super_admin', 'godmode']);
+
 export async function updateClient(req: Request, res: Response, next: NextFunction) {
   const parsed = updateSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -89,6 +119,13 @@ export async function updateClient(req: Request, res: Response, next: NextFuncti
   }
   try {
     const d = parsed.data;
+    const actorRole = req.tenant!.role;
+
+    if (d.email !== undefined && !EMAIL_WRITE_ROLES.has(actorRole)) {
+      res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Solo administradores pueden actualizar el correo del cliente.' } });
+      return;
+    }
+
     const dto: UpdateExternalClientDto = {
       ...(d.name !== undefined ? { name: d.name } : {}),
       ...(d.rfc !== undefined ? { rfc: d.rfc } : {}),
@@ -101,6 +138,7 @@ export async function updateClient(req: Request, res: Response, next: NextFuncti
       ...(d.paymentMode !== undefined ? { paymentMode: d.paymentMode } : {}),
       ...(d.notes !== undefined ? { notes: d.notes } : {}),
       ...(d.isActive !== undefined ? { isActive: d.isActive } : {}),
+      ...('customerTierId' in d ? { customerTierId: d.customerTierId ?? null } : {}),
     };
     const client = await clientService.updateClient(req.tenant!.id, req.tenant!.actorId, req.params['id'] as string, dto);
     res.json({ data: client });

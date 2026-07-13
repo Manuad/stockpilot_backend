@@ -76,3 +76,11 @@ export interface CampaignSignal {
   zone: string;
   clientCount: number;
 }
+
+export interface TierProximityItem {
+  clientId: string;
+  clientName: string;
+  currentTierName: string | null;
+  nextTierName: string;
+  amountRemaining: number;
+}

@@ -9,6 +9,8 @@ const createSchema = z.object({
   sku: z.string().min(1).max(50),
   name: z.string().min(1).max(200),
   description: z.string().max(500).optional(),
+  price: z.number().min(0).optional(),
+  cost: z.number().min(0).optional(),
   quantity: z.number().int().min(0).optional(),
   warningThreshold: z.number().int().min(0),
   criticalThreshold: z.number().int().min(0),
@@ -18,6 +20,8 @@ const createSchema = z.object({
 const updateSchema = z.object({
   name: z.string().min(1).max(200).optional(),
   description: z.string().max(500).optional(),
+  price: z.number().min(0).optional(),
+  cost: z.number().min(0).optional(),
   warningThreshold: z.number().int().min(0).optional(),
   criticalThreshold: z.number().int().min(0).optional(),
   safeThreshold: z.number().int().min(0).optional(),
@@ -66,6 +70,8 @@ export async function createItem(req: Request, res: Response, next: NextFunction
       criticalThreshold: d.criticalThreshold,
       safeThreshold: d.safeThreshold,
       ...(typeof d.description === 'string' ? { description: d.description } : {}),
+      ...(typeof d.price === 'number' ? { price: d.price } : {}),
+      ...(typeof d.cost === 'number' ? { cost: d.cost } : {}),
       ...(typeof d.quantity === 'number' ? { quantity: d.quantity } : {}),
     };
     const item = await inventoryService.createInventoryItem(req.tenant!.id, req.tenant!.actorId, dto);
@@ -86,6 +92,8 @@ export async function updateItem(req: Request, res: Response, next: NextFunction
     const dto: UpdateInventoryItemDto = {
       ...(typeof d.name === 'string' ? { name: d.name } : {}),
       ...(typeof d.description === 'string' ? { description: d.description } : {}),
+      ...(typeof d.price === 'number' ? { price: d.price } : {}),
+      ...(typeof d.cost === 'number' ? { cost: d.cost } : {}),
       ...(typeof d.warningThreshold === 'number' ? { warningThreshold: d.warningThreshold } : {}),
       ...(typeof d.criticalThreshold === 'number' ? { criticalThreshold: d.criticalThreshold } : {}),
       ...(typeof d.safeThreshold === 'number' ? { safeThreshold: d.safeThreshold } : {}),
@@ -169,7 +177,8 @@ export async function importItems(req: Request, res: Response, next: NextFunctio
 }
 
 export function downloadTemplate(_req: Request, res: Response) {
-  const csv = 'sku,name,description,quantity,warning_threshold,critical_threshold,safe_threshold\n';
+  const csv = 'sku,name,description,quantity,warning_threshold,critical_threshold,safe_threshold,price,cost\n'
+    + 'EJEMPLO-001,Nombre del Artículo,Descripción opcional,100,10,5,20,150.00,90.00\n';
   res.setHeader('Content-Type', 'text/csv');
   res.setHeader('Content-Disposition', 'attachment; filename="plantilla-importacion.csv"');
   res.send(csv);

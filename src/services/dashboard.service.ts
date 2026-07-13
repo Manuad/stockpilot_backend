@@ -1,6 +1,6 @@
 import { db } from '../config/index.js';
 import { dashboardRepository } from '../repositories/dashboard.repository.js';
-import type { DashboardSummary, AdminWidgets, OperativoWidgets, CampaignSignal } from '../models/dashboard.model.js';
+import type { DashboardSummary, AdminWidgets, OperativoWidgets, CampaignSignal, TierProximityItem } from '../models/dashboard.model.js';
 
 function getMonthBounds(now: Date): { currentStart: Date; currentEnd: Date; previousStart: Date; previousEnd: Date } {
   const year = now.getFullYear();
@@ -83,5 +83,9 @@ export const dashboardService = {
 
   async getCampaignSignals(tenantId: string): Promise<CampaignSignal[]> {
     return dashboardRepository(db).getCampaignSignals(tenantId);
+  },
+
+  async getTierProximity(tenantId: string): Promise<TierProximityItem[]> {
+    return dashboardRepository(db).getTierProximity(tenantId);
   },
 };

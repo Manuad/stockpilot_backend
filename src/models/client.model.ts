@@ -1,4 +1,5 @@
 export type PaymentMode = 'prepaid' | 'credit';
+export type TierSuggestionStatus = 'pending' | 'approved' | 'rejected';
 
 export interface ExternalClient {
   id: string;
@@ -14,8 +15,22 @@ export interface ExternalClient {
   paymentMode: PaymentMode;
   notes: string | null;
   isActive: boolean;
+  customerTierId: string | null;
+  bimonthlyConsumption: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TierSuggestion {
+  id: string;
+  tenantId: string;
+  clientId: string;
+  currentTierId: string | null;
+  suggestedTierId: string;
+  accumulatedConsumption: number;
+  status: TierSuggestionStatus;
+  createdAt: string;
+  resolvedAt: string | null;
 }
 
 export interface CreateExternalClientDto {
@@ -43,6 +58,7 @@ export interface UpdateExternalClientDto {
   paymentMode?: PaymentMode;
   notes?: string;
   isActive?: boolean;
+  customerTierId?: string | null;
 }
 
 export type ClientListParams = {

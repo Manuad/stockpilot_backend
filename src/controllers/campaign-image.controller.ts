@@ -3,6 +3,7 @@ import { fileURLToPath } from 'url';
 import multer from 'multer';
 import { randomUUID } from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
+import { env } from '../config/env.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOADS_DIR = path.resolve(__dirname, '../../uploads/campaigns');
@@ -44,7 +45,7 @@ export function imageUploadHandler(req: Request, res: Response, next: NextFuncti
       res.status(400).json({ error: { code: 'UPLOAD_ERROR', message: 'No se recibió ningún archivo.' } });
       return;
     }
-    const url = `/uploads/campaigns/${req.file.filename}`;
+    const url = `${env.backendBaseUrl}/uploads/campaigns/${req.file.filename}`;
     res.status(201).json({ data: { url } });
   });
 }

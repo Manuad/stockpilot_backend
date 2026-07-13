@@ -3,7 +3,7 @@ import { kanbanService } from '../services/kanban.service.js';
 import { orderService } from '../services/order.service.js';
 import type { KanbanCardItem, KanbanStatus } from '../models/kanban-card.model.js';
 
-const VALID_STATUSES: KanbanStatus[] = ['backlog', 'new', 'todo', 'done', 'canceled'];
+const VALID_STATUSES: KanbanStatus[] = ['backlog', 'new', 'todo', 'awaiting_restock', 'done', 'canceled'];
 
 export async function listCards(req: Request, res: Response, next: NextFunction) {
   try {
@@ -34,7 +34,16 @@ export async function createCard(req: Request, res: Response, next: NextFunction
   try {
     const tenantId = req.tenant!.id;
     const actorId = req.tenant!.actorId;
-    const body = req.body as { items?: KanbanCardItem[]; externalClientId?: string | null };
+    const actorRole = req.tenant!.role;
+    const body = req.body as {
+      items?: KanbanCardItem[];
+      externalClientId?: string | null;
+      deliveryAddressId?: string | null;
+      logisticsType?: string;
+      shippingCost?: number | null;
+      type?: string;
+      manualItemPrices?: Record<string, number>;
+    };
 
     if (!body.items || !Array.isArray(body.items) || body.items.length === 0) {
       res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Se requiere al menos un artículo en la tarjeta.' } });
@@ -52,9 +61,25 @@ export async function createCard(req: Request, res: Response, next: NextFunction
       }
     }
 
+    if (body.logisticsType && body.logisticsType !== 'client' && body.logisticsType !== 'tenant') {
+      res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'El campo "logisticsType" debe ser "client" o "tenant".' } });
+      return;
+    }
+
+    if (body.type !== undefined && body.type !== 'order' && body.type !== 'quote') {
+      res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'El campo "type" debe ser "order" o "quote".' } });
+      return;
+    }
+
     const card = await kanbanService.createCard(tenantId, actorId, {
       items: body.items,
       externalClientId: body.externalClientId ?? null,
+      deliveryAddressId: body.deliveryAddressId ?? null,
+      logisticsType: (body.logisticsType as 'client' | 'tenant') ?? 'client',
+      shippingCost: body.shippingCost ?? null,
+      type: (body.type as 'order' | 'quote') ?? 'order',
+      actorRole,
+      manualItemPrices: body.manualItemPrices,
     });
     res.status(201).json({ data: card });
   } catch (e) {
@@ -149,6 +174,68 @@ export async function rejectQuote(req: Request, res: Response, next: NextFunctio
 
     const card = await orderService.rejectQuote(tenantId, actorId, cardId);
     res.json({ data: card });
+  } catch (e) {
+    next(e);
+  }
+}
+
+export async function updateKanbanCardLogistics(req: Request, res: Response, next: NextFunction) {
+  try {
+    const tenantId = req.tenant!.id;
+    const cardId = req.params['id'] as string;
+    const body = req.body as { shippingCost?: unknown; deliveryAddressId?: unknown };
+
+    const fields: { shippingCost?: number | null; deliveryAddressId?: string | null } = {};
+
+    if ('shippingCost' in body) {
+      if (body.shippingCost === null) {
+        fields.shippingCost = null;
+      } else if (typeof body.shippingCost !== 'number' || isNaN(body.shippingCost)) {
+        res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'El campo "shippingCost" debe ser un número o null.' } });
+        return;
+      } else {
+        fields.shippingCost = body.shippingCost;
+      }
+    }
+
+    if ('deliveryAddressId' in body) {
+      if (body.deliveryAddressId !== null && typeof body.deliveryAddressId !== 'string') {
+        res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'El campo "deliveryAddressId" debe ser un UUID o null.' } });
+        return;
+      }
+      fields.deliveryAddressId = body.deliveryAddressId as string | null;
+    }
+
+    const card = await kanbanService.updateLogistics(tenantId, cardId, fields);
+    res.json({ data: card });
+  } catch (e) {
+    next(e);
+  }
+}
+
+export async function sendQuoteEmail(req: Request, res: Response, next: NextFunction) {
+  try {
+    const tenantId = req.tenant!.id;
+    const cardId = req.params['id'] as string;
+    const body = (req.body ?? {}) as { email?: unknown };
+    const emailOverride = typeof body.email === 'string' ? body.email : undefined;
+
+    await kanbanService.sendQuoteEmail(tenantId, cardId, emailOverride);
+    res.json({ data: { status: 'queued' } });
+  } catch (e) {
+    next(e);
+  }
+}
+
+export async function deleteKanbanCard(req: Request, res: Response, next: NextFunction) {
+  try {
+    const tenantId = req.tenant!.id;
+    const actorId = req.tenant!.actorId;
+    const actorRole = req.tenant!.role;
+    const cardId = req.params['id'] as string;
+
+    await kanbanService.deleteCard(tenantId, cardId, actorId, actorRole);
+    res.json({ data: { deleted: true } });
   } catch (e) {
     next(e);
   }

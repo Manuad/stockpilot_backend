@@ -858,6 +858,115 @@ describe('PATCH /api/v1/kanban-cards/:id/assign — Asignación de tarjeta', () 
   });
 });
 
+describe('Story 3.7 — Sin bloqueo por cola: múltiples pedidos concurrentes del mismo tenant', () => {
+  const poolQueue = new Pool({ connectionString: process.env['DATABASE_URL_TEST'] ?? process.env['DATABASE_URL'] });
+  let adminToken: string;
+  let tenantId: string;
+  const password = 'SecurePass99';
+
+  beforeAll(async () => {
+    const adminEmail = `kanban-queue-${Date.now()}@example.com`;
+    const regRes = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ tenantName: 'Kanban Queue Tenant', email: adminEmail, password });
+    expect(regRes.status).toBe(201);
+    tenantId = regRes.body.data.tenantId as string;
+
+    const loginRes = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: adminEmail, password });
+    adminToken = loginRes.body.data.token as string;
+  });
+
+  afterAll(async () => {
+    await poolQueue.query('DELETE FROM kanban_cards WHERE tenant_id = $1', [tenantId]);
+    await poolQueue.query('DELETE FROM audit_log WHERE tenant_id = $1', [tenantId]);
+    await poolQueue.query('DELETE FROM users WHERE tenant_id = $1', [tenantId]);
+    await poolQueue.query('DELETE FROM tenants WHERE id = $1', [tenantId]);
+    await poolQueue.end();
+  });
+
+  it('CA-1: 3 pedidos consecutivos del mismo tenant se crean sin bloqueo — todos con status new y orderNumber únicos', async () => {
+    const res1 = await request(app)
+      .post('/api/v1/kanban-cards')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ name: 'Artículo Cola 1', quantity: 1 }] });
+
+    const res2 = await request(app)
+      .post('/api/v1/kanban-cards')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ name: 'Artículo Cola 2', quantity: 2 }] });
+
+    const res3 = await request(app)
+      .post('/api/v1/kanban-cards')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ name: 'Artículo Cola 3', quantity: 3 }] });
+
+    expect(res1.status).toBe(201);
+    expect(res2.status).toBe(201);
+    expect(res3.status).toBe(201);
+
+    expect(res1.body.data.status).toBe('new');
+    expect(res2.body.data.status).toBe('new');
+    expect(res3.body.data.status).toBe('new');
+
+    const orderNumbers = [
+      res1.body.data.orderNumber as string,
+      res2.body.data.orderNumber as string,
+      res3.body.data.orderNumber as string,
+    ];
+    const unique = new Set(orderNumbers);
+    expect(unique.size).toBe(3);
+  });
+
+  it('CA-1: crear pedido cuando ya existe otro en estado todo — retorna 201 sin error de cola', async () => {
+    // Crear tarjeta y moverla a todo directamente en BD
+    const priorRes = await request(app)
+      .post('/api/v1/kanban-cards')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ name: 'Pedido previo en todo', quantity: 1 }] });
+    expect(priorRes.status).toBe(201);
+    const priorId = priorRes.body.data.id as string;
+    await poolQueue.query(`UPDATE kanban_cards SET status = 'todo' WHERE id = $1`, [priorId]);
+
+    // Verificar que existe un pedido en todo
+    const countRes = await poolQueue.query(
+      `SELECT COUNT(*) AS cnt FROM kanban_cards WHERE tenant_id = $1 AND status = 'todo'`,
+      [tenantId],
+    );
+    expect(parseInt((countRes.rows[0] as { cnt: string }).cnt, 10)).toBeGreaterThanOrEqual(1);
+
+    // Crear nuevo pedido — no debe bloquearse por la cola
+    const newRes = await request(app)
+      .post('/api/v1/kanban-cards')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ name: 'Pedido nuevo sin bloqueo', quantity: 5 }] });
+
+    expect(newRes.status).toBe(201);
+    expect(newRes.body.data.status).toBe('new');
+    expect(newRes.body.data.orderNumber).toMatch(/^ORD-\d{3,}$/);
+  });
+
+  it('CA-2: orderNumber usa MAX+INSERT con reintentos — se confirma por unique constraint en idx_kanban_cards_tenant_order_number', async () => {
+    // Verificar que el índice existe como UNIQUE (ya confirmado en kanban_cards schema tests)
+    // Aquí verificamos que dos creaciones simultáneas producen orderNumbers distintos
+    const [r1, r2] = await Promise.all([
+      request(app)
+        .post('/api/v1/kanban-cards')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ items: [{ name: 'Concurrente A', quantity: 1 }] }),
+      request(app)
+        .post('/api/v1/kanban-cards')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ items: [{ name: 'Concurrente B', quantity: 1 }] }),
+    ]);
+
+    expect(r1.status).toBe(201);
+    expect(r2.status).toBe(201);
+    expect(r1.body.data.orderNumber).not.toBe(r2.body.data.orderNumber);
+  });
+});
+
 describe('PATCH /api/v1/kanban-cards/:id/status — Cancelación con reversión de stock', () => {
   let adminToken: string;
   let operativoToken: string;
@@ -1068,5 +1177,214 @@ describe('PATCH /api/v1/kanban-cards/:id/status — Cancelación con reversión 
 
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('FORBIDDEN');
+  });
+});
+
+describe('DELETE /api/v1/kanban-cards/:id — Eliminación permanente de tarjeta', () => {
+  let adminToken: string;
+  let operativoToken: string;
+  let tenantId: string;
+  let inventoryItemId: string;
+  const password = 'SecurePass99';
+
+  const poolDelete = new Pool({ connectionString: process.env['DATABASE_URL_TEST'] ?? process.env['DATABASE_URL'] });
+
+  beforeAll(async () => {
+    const adminEmail = `kanban-delete-${Date.now()}@example.com`;
+    const regRes = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ tenantName: 'Kanban Delete Tenant', email: adminEmail, password });
+    expect(regRes.status).toBe(201);
+    tenantId = regRes.body.data.tenantId as string;
+
+    const loginRes = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: adminEmail, password });
+    adminToken = loginRes.body.data.token as string;
+
+    const opEmail = `kanban-delete-op-${Date.now()}@example.com`;
+    await request(app)
+      .post('/api/v1/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ email: opEmail, password, role: 'operativo' });
+    const opLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: opEmail, password });
+    operativoToken = opLogin.body.data.token as string;
+
+    const itemRes = await poolDelete.query(
+      `INSERT INTO inventory_items (tenant_id, sku, name, quantity, warning_threshold, critical_threshold, safe_threshold, is_active)
+       VALUES ($1, 'DEL-SKU-001', 'Artículo Eliminable', 20, 10, 4, 25, true)
+       RETURNING id`,
+      [tenantId],
+    );
+    inventoryItemId = (itemRes.rows[0] as { id: string }).id;
+  });
+
+  afterAll(async () => {
+    await poolDelete.query('DELETE FROM kanban_cards WHERE tenant_id = $1', [tenantId]);
+    await poolDelete.query('DELETE FROM audit_log WHERE tenant_id = $1', [tenantId]);
+    await poolDelete.query('DELETE FROM inventory_items WHERE tenant_id = $1', [tenantId]);
+    await poolDelete.query('DELETE FROM users WHERE tenant_id = $1', [tenantId]);
+    await poolDelete.query('DELETE FROM tenants WHERE id = $1', [tenantId]);
+    await poolDelete.end();
+  });
+
+  it('elimina tarjeta en canceled (sin stock decrementado) — fila eliminada y audit_log insertado', async () => {
+    const createRes = await request(app)
+      .post('/api/v1/kanban-cards')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ name: 'Art. Delete Test', quantity: 1 }] });
+    expect(createRes.status).toBe(201);
+    const cardId = createRes.body.data.id as string;
+    const orderNumber = createRes.body.data.orderNumber as string;
+
+    // Cancelar la tarjeta (stock no decrementado ya que nunca pasó a done)
+    await request(app)
+      .patch(`/api/v1/kanban-cards/${cardId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'canceled' });
+
+    const res = await request(app)
+      .delete(`/api/v1/kanban-cards/${cardId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.deleted).toBe(true);
+
+    // Verificar que la fila fue eliminada
+    const dbCheck = await poolDelete.query('SELECT id FROM kanban_cards WHERE id = $1', [cardId]);
+    expect(dbCheck.rows.length).toBe(0);
+
+    // Verificar audit_log
+    const auditRes = await poolDelete.query(
+      `SELECT action, payload FROM audit_log WHERE tenant_id = $1 AND action = 'card_deleted' AND payload->>'cardId' = $2`,
+      [tenantId, cardId],
+    );
+    expect(auditRes.rows.length).toBe(1);
+    const entry = auditRes.rows[0] as { action: string; payload: { stockReverted: boolean; orderNumber: string } };
+    expect(entry.payload.stockReverted).toBe(false);
+    expect(entry.payload.orderNumber).toBe(orderNumber);
+  });
+
+  it('elimina tarjeta en done con stock_decremented=true — stock revertido, fila eliminada y audit_log', async () => {
+    // Asegurar stock suficiente en el artículo para poder moverlo a done
+    await poolDelete.query(
+      `UPDATE inventory_items SET quantity = 20, committed_quantity = 0 WHERE id = $1`,
+      [inventoryItemId],
+    );
+
+    const createRes = await request(app)
+      .post('/api/v1/kanban-cards')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ name: 'Artículo Eliminable', quantity: 2, itemId: inventoryItemId }] });
+    expect(createRes.status).toBe(201);
+    const cardId = createRes.body.data.id as string;
+
+    // Mover a todo para poder mover a done
+    await request(app)
+      .patch(`/api/v1/kanban-cards/${cardId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'todo' });
+
+    // Completar pedido (decrementa stock)
+    const doneRes = await request(app)
+      .patch(`/api/v1/kanban-cards/${cardId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'done' });
+    expect(doneRes.status).toBe(200);
+
+    const qtyBefore = (await poolDelete.query('SELECT quantity FROM inventory_items WHERE id = $1', [inventoryItemId])).rows[0] as { quantity: number };
+
+    const res = await request(app)
+      .delete(`/api/v1/kanban-cards/${cardId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.deleted).toBe(true);
+
+    // Verificar que el stock fue revertido (aumentó)
+    const qtyAfter = (await poolDelete.query('SELECT quantity FROM inventory_items WHERE id = $1', [inventoryItemId])).rows[0] as { quantity: number };
+    expect(qtyAfter.quantity).toBe(qtyBefore.quantity + 2);
+
+    // Verificar audit_log con stockReverted=true
+    const auditRes = await poolDelete.query(
+      `SELECT payload FROM audit_log WHERE tenant_id = $1 AND action = 'card_deleted' AND payload->>'cardId' = $2`,
+      [tenantId, cardId],
+    );
+    expect(auditRes.rows.length).toBe(1);
+    const entry = auditRes.rows[0] as { payload: { stockReverted: boolean } };
+    expect(entry.payload.stockReverted).toBe(true);
+
+    // Fila eliminada
+    const dbCheck = await poolDelete.query('SELECT id FROM kanban_cards WHERE id = $1', [cardId]);
+    expect(dbCheck.rows.length).toBe(0);
+  });
+
+  it('retorna 422 INVALID_OPERATION al intentar eliminar tarjeta en estado new', async () => {
+    const createRes = await request(app)
+      .post('/api/v1/kanban-cards')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ name: 'Art. Estado new', quantity: 1 }] });
+    expect(createRes.status).toBe(201);
+    const cardId = createRes.body.data.id as string;
+
+    const res = await request(app)
+      .delete(`/api/v1/kanban-cards/${cardId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('INVALID_OPERATION');
+  });
+
+  it('retorna 422 INVALID_OPERATION al intentar eliminar tarjeta en estado todo', async () => {
+    const createRes = await request(app)
+      .post('/api/v1/kanban-cards')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ name: 'Art. Estado todo', quantity: 1 }] });
+    expect(createRes.status).toBe(201);
+    const cardId = createRes.body.data.id as string;
+
+    await request(app)
+      .patch(`/api/v1/kanban-cards/${cardId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'todo' });
+
+    const res = await request(app)
+      .delete(`/api/v1/kanban-cards/${cardId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('INVALID_OPERATION');
+  });
+
+  it('retorna 403 FORBIDDEN para usuario con rol operativo', async () => {
+    const createRes = await request(app)
+      .post('/api/v1/kanban-cards')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ name: 'Art. RBAC Test', quantity: 1 }] });
+    expect(createRes.status).toBe(201);
+    const cardId = createRes.body.data.id as string;
+
+    // Cancelar para que cumpla el estado
+    await request(app)
+      .patch(`/api/v1/kanban-cards/${cardId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'canceled' });
+
+    const res = await request(app)
+      .delete(`/api/v1/kanban-cards/${cardId}`)
+      .set('Authorization', `Bearer ${operativoToken}`);
+
+    expect(res.status).toBe(403);
+  });
+
+  it('retorna 404 si la tarjeta no existe', async () => {
+    const res = await request(app)
+      .delete('/api/v1/kanban-cards/00000000-0000-0000-0000-000000000000')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('NOT_FOUND');
   });
 });

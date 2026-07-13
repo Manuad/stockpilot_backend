@@ -18,9 +18,14 @@ afterAll(async () => {
 });
 
 const CSV_HEADER = 'sku,name,description,quantity,warning_threshold,critical_threshold,safe_threshold\n';
+const CSV_HEADER_PRICES = 'sku,name,description,quantity,warning_threshold,critical_threshold,safe_threshold,price,cost\n';
 
 function csvRow(sku: string, name: string, qty = 10, wt = 5, ct = 2, st = 15, desc = '') {
   return `${sku},${name},${desc},${qty},${wt},${ct},${st}\n`;
+}
+
+function csvRowPriced(sku: string, name: string, price: number, cost: number, qty = 10, wt = 5, ct = 2, st = 15) {
+  return `${sku},${name},,${qty},${wt},${ct},${st},${price},${cost}\n`;
 }
 
 describe('Import — Bulk Catalog Import', () => {
@@ -60,13 +65,14 @@ describe('Import — Bulk Catalog Import', () => {
 
   // --- Template ---
   describe('GET /api/v1/inventory-items/import/template', () => {
-    it('retorna CSV con las columnas esperadas', async () => {
+    it('retorna CSV con las columnas esperadas incluyendo price y cost', async () => {
       const res = await request(app)
         .get('/api/v1/inventory-items/import/template')
         .set('Authorization', `Bearer ${adminToken}`);
       expect(res.status).toBe(200);
       expect(res.headers['content-type']).toMatch(/text\/csv/);
-      expect(res.text).toContain('sku,name,description,quantity,warning_threshold,critical_threshold,safe_threshold');
+      expect(res.text).toContain('price');
+      expect(res.text).toContain('cost');
     });
 
     it('retorna 403 para operativo', async () => {
@@ -216,6 +222,77 @@ describe('Import — Bulk Catalog Import', () => {
         .attach('file', Buffer.from('plain text'), { filename: 'test.txt', contentType: 'text/plain' });
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('INVALID_FILE_TYPE');
+    });
+
+    it('importa price y cost cuando se incluyen en el CSV', async () => {
+      const sku = `SKU-PRICE-${Date.now()}`;
+      const csv = CSV_HEADER_PRICES + csvRowPriced(sku, 'Artículo con Precio', 150.00, 90.00);
+      const res = await request(app)
+        .post('/api/v1/inventory-items/import')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .attach('file', Buffer.from(csv), { filename: 'test.csv', contentType: 'text/csv' });
+      expect(res.status).toBe(200);
+      expect(res.body.data.created).toBe(1);
+
+      const { rows } = await pool.query<{ price: string; cost: string }>(
+        'SELECT price, cost FROM inventory_items WHERE tenant_id = $1 AND sku = $2',
+        [tenantId, sku],
+      );
+      expect(parseFloat(rows[0]!.price)).toBe(150.00);
+      expect(parseFloat(rows[0]!.cost)).toBe(90.00);
+    });
+
+    it('actualiza price y cost en artículo existente al reimportar', async () => {
+      const sku = `SKU-UPRICE-${Date.now()}`;
+      // Crear artículo sin precio
+      await request(app)
+        .post('/api/v1/inventory-items')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ sku, name: 'Sin Precio', warningThreshold: 5, criticalThreshold: 2, safeThreshold: 15 });
+
+      // Reimportar con price y cost
+      const csv = CSV_HEADER_PRICES + csvRowPriced(sku, 'Con Precio', 200.00, 120.00);
+      const res = await request(app)
+        .post('/api/v1/inventory-items/import')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .attach('file', Buffer.from(csv), { filename: 'test.csv', contentType: 'text/csv' });
+      expect(res.status).toBe(200);
+      expect(res.body.data.updated).toBe(1);
+
+      const { rows } = await pool.query<{ price: string; cost: string }>(
+        'SELECT price, cost FROM inventory_items WHERE tenant_id = $1 AND sku = $2',
+        [tenantId, sku],
+      );
+      expect(parseFloat(rows[0]!.price)).toBe(200.00);
+      expect(parseFloat(rows[0]!.cost)).toBe(120.00);
+    });
+
+    it('price y cost omitidos o vacíos no sobreescriben valores existentes', async () => {
+      const sku = `SKU-NOOVER-${Date.now()}`;
+      // Crear con precio
+      await request(app)
+        .post('/api/v1/inventory-items')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ sku, name: 'Con Precio', warningThreshold: 5, criticalThreshold: 2, safeThreshold: 15, price: 99.00, cost: 55.00 });
+
+      // Reimportar SIN price/cost (CSV básico sin columnas price/cost)
+      const csv = CSV_HEADER + csvRow(sku, 'Actualizado Sin Precio', 20);
+      const res = await request(app)
+        .post('/api/v1/inventory-items/import')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .attach('file', Buffer.from(csv), { filename: 'test.csv', contentType: 'text/csv' });
+      expect(res.status).toBe(200);
+      expect(res.body.data.updated).toBe(1);
+
+      const { rows } = await pool.query<{ price: string; cost: string; name: string }>(
+        'SELECT price, cost, name FROM inventory_items WHERE tenant_id = $1 AND sku = $2',
+        [tenantId, sku],
+      );
+      // name debe haberse actualizado
+      expect(rows[0]!.name).toBe('Actualizado Sin Precio');
+      // price y cost NO deben haber cambiado
+      expect(parseFloat(rows[0]!.price)).toBe(99.00);
+      expect(parseFloat(rows[0]!.cost)).toBe(55.00);
     });
 
     it('retorna 413 para archivo que excede 5MB', async () => {

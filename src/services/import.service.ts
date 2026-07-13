@@ -37,6 +37,12 @@ function parseBuffer(buffer: Buffer, mimetype: string): Record<string, unknown>[
   return XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: null });
 }
 
+function parseOptionalNumeric(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === '') return undefined;
+  const n = parseFloat(String(val));
+  return isNaN(n) ? undefined : n;
+}
+
 function validateRow(
   row: Record<string, unknown>,
   rowIndex: number,
@@ -49,6 +55,8 @@ function validateRow(
   const criticalThreshold = parseInt(String(row['critical_threshold'] ?? ''), 10);
   const safeThreshold = parseInt(String(row['safe_threshold'] ?? ''), 10);
   const description = String(row['description'] ?? '').trim() || undefined;
+  const price = parseOptionalNumeric(row['price']);
+  const cost = parseOptionalNumeric(row['cost']);
 
   if (!sku) return { error: 'SKU es obligatorio', sku: '' };
   if (!name) return { error: 'Nombre es obligatorio', sku };
@@ -56,6 +64,8 @@ function validateRow(
   if (isNaN(criticalThreshold) || criticalThreshold < 0) return { error: 'critical_threshold debe ser entero ≥ 0', sku };
   if (isNaN(safeThreshold) || safeThreshold < 0) return { error: 'safe_threshold debe ser entero ≥ 0', sku };
   if (!isNaN(quantity) && quantity < 0) return { error: 'quantity debe ser entero ≥ 0', sku };
+  if (price !== undefined && price < 0) return { error: 'price debe ser número ≥ 0', sku };
+  if (cost !== undefined && cost < 0) return { error: 'cost debe ser número ≥ 0', sku };
 
   return {
     dto: {
@@ -66,6 +76,8 @@ function validateRow(
       warningThreshold,
       criticalThreshold,
       safeThreshold,
+      ...(price !== undefined ? { price } : {}),
+      ...(cost !== undefined ? { cost } : {}),
     },
   };
 }

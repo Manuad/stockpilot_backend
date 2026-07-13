@@ -1,6 +1,8 @@
 import type { DbClient } from './base.repository.js';
 import type {
   ExternalClient,
+  TierSuggestion,
+  TierSuggestionStatus,
   CreateExternalClientDto,
   UpdateExternalClientDto,
   ClientListParams,
@@ -23,8 +25,24 @@ function mapRow(row: Record<string, unknown>): ExternalClient {
     paymentMode: row['payment_mode'] as PaymentMode,
     notes: (row['notes'] as string | null) ?? null,
     isActive: row['is_active'] as boolean,
+    customerTierId: (row['customer_tier_id'] as string | null) ?? null,
+    bimonthlyConsumption: parseFloat((row['bimonthly_consumption'] as string | number | undefined) as string ?? '0'),
     createdAt: row['created_at'] as string,
     updatedAt: row['updated_at'] as string,
+  };
+}
+
+function mapSuggestionRow(row: Record<string, unknown>): TierSuggestion {
+  return {
+    id: row['id'] as string,
+    tenantId: row['tenant_id'] as string,
+    clientId: row['client_id'] as string,
+    currentTierId: (row['current_tier_id'] as string | null) ?? null,
+    suggestedTierId: row['suggested_tier_id'] as string,
+    accumulatedConsumption: parseFloat(row['accumulated_consumption'] as string),
+    status: row['status'] as TierSuggestionStatus,
+    createdAt: row['created_at'] as string,
+    resolvedAt: (row['resolved_at'] as string | null) ?? null,
   };
 }
 
@@ -196,6 +214,7 @@ export function clientRepository(db: DbClient) {
         ['paymentMode', 'payment_mode'],
         ['notes', 'notes'],
         ['isActive', 'is_active'],
+        ['customerTierId', 'customer_tier_id'],
       ];
 
       for (const [dtoKey, col] of fieldMap) {
@@ -215,6 +234,72 @@ export function clientRepository(db: DbClient) {
       );
       const row = result.rows[0];
       return row ? mapRow(row) : null;
+    },
+
+    async updateBimonthlyConsumption(tenantId: string, clientId: string, consumption: number): Promise<void> {
+      await db.query(
+        'UPDATE external_clients SET bimonthly_consumption = $1, updated_at = NOW() WHERE tenant_id = $2 AND id = $3',
+        [consumption, tenantId, clientId],
+      );
+    },
+
+    async resetAllBimonthlyConsumption(tenantId: string): Promise<void> {
+      await db.query(
+        'UPDATE external_clients SET bimonthly_consumption = 0, updated_at = NOW() WHERE tenant_id = $1',
+        [tenantId],
+      );
+    },
+
+    async findPendingSuggestion(tenantId: string, clientId: string, suggestedTierId: string): Promise<TierSuggestion | null> {
+      const result = await db.query<Record<string, unknown>>(
+        `SELECT * FROM tier_suggestions
+         WHERE tenant_id = $1 AND client_id = $2 AND suggested_tier_id = $3 AND status = 'pending'
+         LIMIT 1`,
+        [tenantId, clientId, suggestedTierId],
+      );
+      const row = result.rows[0];
+      return row ? mapSuggestionRow(row) : null;
+    },
+
+    async findPendingSuggestionForClient(tenantId: string, clientId: string): Promise<TierSuggestion | null> {
+      const result = await db.query<Record<string, unknown>>(
+        `SELECT * FROM tier_suggestions
+         WHERE tenant_id = $1 AND client_id = $2 AND status = 'pending'
+         ORDER BY created_at DESC LIMIT 1`,
+        [tenantId, clientId],
+      );
+      const row = result.rows[0];
+      return row ? mapSuggestionRow(row) : null;
+    },
+
+    async createTierSuggestion(
+      tenantId: string,
+      clientId: string,
+      currentTierId: string | null,
+      suggestedTierId: string,
+      accumulatedConsumption: number,
+    ): Promise<TierSuggestion> {
+      const result = await db.query<Record<string, unknown>>(
+        `INSERT INTO tier_suggestions (tenant_id, client_id, current_tier_id, suggested_tier_id, accumulated_consumption)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING *`,
+        [tenantId, clientId, currentTierId, suggestedTierId, accumulatedConsumption],
+      );
+      const row = result.rows[0];
+      if (!row) throw new Error('Insert did not return a row');
+      return mapSuggestionRow(row);
+    },
+
+    async resolveSuggestion(tenantId: string, clientId: string, newStatus: 'approved' | 'rejected'): Promise<TierSuggestion | null> {
+      const result = await db.query<Record<string, unknown>>(
+        `UPDATE tier_suggestions
+         SET status = $1, resolved_at = NOW()
+         WHERE tenant_id = $2 AND client_id = $3 AND status = 'pending'
+         RETURNING *`,
+        [newStatus, tenantId, clientId],
+      );
+      const row = result.rows[0];
+      return row ? mapSuggestionRow(row) : null;
     },
   };
 }

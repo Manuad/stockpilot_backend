@@ -1,6 +1,7 @@
-export type KanbanStatus = 'backlog' | 'new' | 'todo' | 'done' | 'canceled';
+export type KanbanStatus = 'backlog' | 'new' | 'todo' | 'awaiting_restock' | 'done' | 'canceled';
 export type KanbanOrigin = 'api' | 'manual';
 export type KanbanType = 'order' | 'quote';
+export type LogisticsType = 'client' | 'tenant';
 
 export interface KanbanCardItem {
   name: string;
@@ -20,6 +21,11 @@ export interface KanbanCard {
   items: KanbanCardItem[];
   orderNumber: string;
   stockDecremented: boolean;
+  deliveryAddressId: string | null;
+  logisticsType: LogisticsType;
+  shippingCost: number | null;
+  statusChangedAt: Date;
+  lastTimeAlertSentAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -34,6 +40,7 @@ export interface KanbanCardCompact {
   items: KanbanCardItem[];
   externalClientName: string | null;
   assignedUserEmail: string | null;
+  statusChangedAt: Date;
   createdAt: Date;
 }
 
@@ -46,6 +53,7 @@ export interface KanbanCardHistoryEntry {
 
 export interface KanbanCardDetail extends KanbanCard {
   externalClientName: string | null;
+  externalClientEmail: string | null;
   assignedUserEmail: string | null;
   history: KanbanCardHistoryEntry[];
 }
@@ -59,4 +67,7 @@ export interface CreateKanbanCardDto {
   isBlocked?: boolean;
   items: KanbanCardItem[];
   orderNumber: string;
+  deliveryAddressId?: string | null;
+  logisticsType?: LogisticsType;
+  shippingCost?: number | null;
 }

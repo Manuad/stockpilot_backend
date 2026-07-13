@@ -3,5 +3,6 @@ export interface Tenant {
   name: string;
   smtpConfigEncrypted?: string;
   maxUsers: number;
+  tierProximityThreshold: number;
   createdAt: Date;
 }

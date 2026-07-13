@@ -13,6 +13,11 @@ const mapRow = (row: Record<string, unknown>): KanbanCard => ({
   items: (row['items'] as KanbanCard['items']) ?? [],
   orderNumber: row['order_number'] as string,
   stockDecremented: (row['stock_decremented'] as boolean) ?? false,
+  deliveryAddressId: (row['delivery_address_id'] as string | null) ?? null,
+  logisticsType: ((row['logistics_type'] as string | null) ?? 'client') as KanbanCard['logisticsType'],
+  shippingCost: row['shipping_cost'] != null ? parseFloat(row['shipping_cost'] as string) : null,
+  statusChangedAt: (row['status_changed_at'] as Date) ?? new Date(),
+  lastTimeAlertSentAt: (row['last_time_alert_sent_at'] as Date | null) ?? null,
   createdAt: row['created_at'] as Date,
   updatedAt: row['updated_at'] as Date,
 });
@@ -27,6 +32,7 @@ const mapCompactRow = (row: Record<string, unknown>): KanbanCardCompact => ({
   items: (row['items'] as KanbanCard['items']) ?? [],
   externalClientName: (row['external_client_name'] as string | null) ?? null,
   assignedUserEmail: (row['assigned_user_email'] as string | null) ?? null,
+  statusChangedAt: (row['status_changed_at'] as Date) ?? new Date(),
   createdAt: row['created_at'] as Date,
 });
 
@@ -50,7 +56,7 @@ function buildCompactSelect(hasExternalClients: boolean): string {
     : '';
   const ecField = hasExternalClients ? 'ec.name AS external_client_name' : 'NULL AS external_client_name';
   return `SELECT kc.id, kc.order_number, kc.status, kc.origin, kc.type, kc.is_blocked,
-              kc.items, kc.created_at,
+              kc.items, kc.created_at, kc.status_changed_at,
               u.email AS assigned_user_email,
               ${ecField}
        FROM kanban_cards kc
@@ -92,7 +98,9 @@ export const kanbanCardRepository = (db: DbClient) => ({
   async getById(tenantId: string, cardId: string): Promise<KanbanCard | null> {
     const result = await db.query<Record<string, unknown>>(
       `SELECT id, tenant_id, external_client_id, assigned_user_id, status, origin, type,
-              is_blocked, items, order_number, stock_decremented, created_at, updated_at
+              is_blocked, items, order_number, stock_decremented,
+              delivery_address_id, logistics_type, shipping_cost,
+              status_changed_at, last_time_alert_sent_at, created_at, updated_at
        FROM kanban_cards
        WHERE tenant_id = $1 AND id = $2`,
       [tenantId, cardId],
@@ -104,13 +112,18 @@ export const kanbanCardRepository = (db: DbClient) => ({
   async getDetailById(tenantId: string, cardId: string): Promise<Omit<KanbanCardDetail, 'history'> | null> {
     const hasEc = await checkExternalClientsTable(db);
     const ecJoin = hasEc ? 'LEFT JOIN external_clients ec ON ec.id = kc.external_client_id' : '';
-    const ecField = hasEc ? 'ec.name AS external_client_name' : 'NULL AS external_client_name';
+    const ecNameField = hasEc ? 'ec.name AS external_client_name' : 'NULL AS external_client_name';
+    const ecEmailField = hasEc ? 'ec.email AS external_client_email' : 'NULL AS external_client_email';
     const result = await db.query<Record<string, unknown>>(
       `SELECT kc.id, kc.tenant_id, kc.external_client_id, kc.assigned_user_id,
               kc.status, kc.origin, kc.type, kc.is_blocked, kc.items,
-              kc.order_number, kc.stock_decremented, kc.created_at, kc.updated_at,
+              kc.order_number, kc.stock_decremented,
+              kc.delivery_address_id, kc.logistics_type, kc.shipping_cost,
+              kc.status_changed_at, kc.last_time_alert_sent_at,
+              kc.created_at, kc.updated_at,
               u.email AS assigned_user_email,
-              ${ecField}
+              ${ecNameField},
+              ${ecEmailField}
        FROM kanban_cards kc
        LEFT JOIN users u ON u.id = kc.assigned_user_id AND u.tenant_id = kc.tenant_id
        ${ecJoin}
@@ -119,9 +132,11 @@ export const kanbanCardRepository = (db: DbClient) => ({
     );
     const row = result.rows[0];
     if (!row) return null;
+    const rawEmail = (row['external_client_email'] as string | null) ?? null;
     return {
       ...mapRow(row),
       externalClientName: (row['external_client_name'] as string | null) ?? null,
+      externalClientEmail: rawEmail && rawEmail.trim() !== '' ? rawEmail : null,
       assignedUserEmail: (row['assigned_user_email'] as string | null) ?? null,
     };
   },
@@ -129,10 +144,12 @@ export const kanbanCardRepository = (db: DbClient) => ({
   async updateStatus(tenantId: string, cardId: string, newStatus: KanbanCard['status']): Promise<KanbanCard | null> {
     const result = await db.query<Record<string, unknown>>(
       `UPDATE kanban_cards
-       SET status = $3, updated_at = NOW()
+       SET status = $3, status_changed_at = NOW(), updated_at = NOW()
        WHERE tenant_id = $1 AND id = $2
        RETURNING id, tenant_id, external_client_id, assigned_user_id, status, origin, type,
-                 is_blocked, items, order_number, stock_decremented, created_at, updated_at`,
+                 is_blocked, items, order_number, stock_decremented,
+                 delivery_address_id, logistics_type, shipping_cost,
+                 status_changed_at, last_time_alert_sent_at, created_at, updated_at`,
       [tenantId, cardId, newStatus],
     );
     const row = result.rows[0];
@@ -158,10 +175,13 @@ export const kanbanCardRepository = (db: DbClient) => ({
   async insert(tenantId: string, dto: CreateKanbanCardDto): Promise<KanbanCard> {
     const result = await db.query<Record<string, unknown>>(
       `INSERT INTO kanban_cards
-         (tenant_id, external_client_id, assigned_user_id, status, origin, type, is_blocked, items, order_number)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         (tenant_id, external_client_id, assigned_user_id, status, origin, type, is_blocked, items, order_number,
+          delivery_address_id, logistics_type, shipping_cost)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        RETURNING id, tenant_id, external_client_id, assigned_user_id, status, origin, type,
-                 is_blocked, items, order_number, created_at, updated_at`,
+                 is_blocked, items, order_number,
+                 delivery_address_id, logistics_type, shipping_cost,
+                 status_changed_at, last_time_alert_sent_at, created_at, updated_at`,
       [
         tenantId,
         dto.externalClientId ?? null,
@@ -172,6 +192,9 @@ export const kanbanCardRepository = (db: DbClient) => ({
         dto.isBlocked ?? false,
         JSON.stringify(dto.items),
         dto.orderNumber,
+        dto.deliveryAddressId ?? null,
+        dto.logisticsType ?? 'client',
+        dto.shippingCost ?? null,
       ],
     );
     const row = result.rows[0];
@@ -185,7 +208,9 @@ export const kanbanCardRepository = (db: DbClient) => ({
        SET assigned_user_id = $3, updated_at = NOW()
        WHERE tenant_id = $1 AND id = $2
        RETURNING id, tenant_id, external_client_id, assigned_user_id, status, origin, type,
-                 is_blocked, items, order_number, stock_decremented, created_at, updated_at`,
+                 is_blocked, items, order_number, stock_decremented,
+                 delivery_address_id, logistics_type, shipping_cost,
+                 status_changed_at, last_time_alert_sent_at, created_at, updated_at`,
       [tenantId, cardId, assignedUserId],
     );
     const row = result.rows[0];
@@ -195,7 +220,9 @@ export const kanbanCardRepository = (db: DbClient) => ({
   async findByIdAndClient(tenantId: string, id: string, externalClientId: string): Promise<KanbanCard | null> {
     const result = await db.query<Record<string, unknown>>(
       `SELECT id, tenant_id, external_client_id, assigned_user_id, status, origin, type,
-              is_blocked, items, order_number, stock_decremented, created_at, updated_at
+              is_blocked, items, order_number, stock_decremented,
+              delivery_address_id, logistics_type, shipping_cost,
+              status_changed_at, last_time_alert_sent_at, created_at, updated_at
        FROM kanban_cards
        WHERE tenant_id = $1 AND id = $2 AND external_client_id = $3`,
       [tenantId, id, externalClientId],
@@ -210,7 +237,7 @@ export const kanbanCardRepository = (db: DbClient) => ({
        FROM kanban_cards,
             jsonb_array_elements(items) AS item
        WHERE tenant_id = $1
-         AND status IN ('backlog', 'new', 'todo')
+         AND status IN ('backlog', 'new', 'todo', 'awaiting_restock')
          AND type = 'order'
          AND item->>'itemId' = $2`,
       [tenantId, itemId],
@@ -226,10 +253,12 @@ export const kanbanCardRepository = (db: DbClient) => ({
   ): Promise<KanbanCard | null> {
     const result = await db.query<Record<string, unknown>>(
       `UPDATE kanban_cards
-       SET type = 'order', status = 'new', items = $3, is_blocked = $4, updated_at = NOW()
+       SET type = 'order', status = 'new', status_changed_at = NOW(), items = $3, is_blocked = $4, updated_at = NOW()
        WHERE tenant_id = $1 AND id = $2 AND type = 'quote' AND status = 'backlog'
        RETURNING id, tenant_id, external_client_id, assigned_user_id, status, origin, type,
-                 is_blocked, items, order_number, stock_decremented, created_at, updated_at`,
+                 is_blocked, items, order_number, stock_decremented,
+                 delivery_address_id, logistics_type, shipping_cost,
+                 status_changed_at, last_time_alert_sent_at, created_at, updated_at`,
       [tenantId, cardId, JSON.stringify(items), isBlocked],
     );
     const row = result.rows[0];
@@ -246,6 +275,24 @@ export const kanbanCardRepository = (db: DbClient) => ({
     return parseInt((result.rows[0]?.['max_num'] as string) ?? '0', 10);
   },
 
+  async getMaxCotNumber(tenantId: string): Promise<number> {
+    const result = await db.query<Record<string, unknown>>(
+      `SELECT COALESCE(MAX(CAST(SUBSTRING(order_number FROM 5) AS INTEGER)), 0) AS max_num
+       FROM kanban_cards
+       WHERE tenant_id = $1 AND order_number ~ '^COT-[0-9]+$'`,
+      [tenantId],
+    );
+    return parseInt((result.rows[0]?.['max_num'] as string) ?? '0', 10);
+  },
+
+  async updateLastTimeAlertSentAt(tenantId: string, cardId: string): Promise<void> {
+    await db.query(
+      `UPDATE kanban_cards SET last_time_alert_sent_at = NOW(), updated_at = NOW()
+       WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, cardId],
+    );
+  },
+
   async countByStatus(tenantId: string): Promise<Record<string, number>> {
     const result = await db.query<Record<string, unknown>>(
       `SELECT status, COUNT(*) AS count
@@ -259,5 +306,47 @@ export const kanbanCardRepository = (db: DbClient) => ({
       counts[row['status'] as string] = parseInt(row['count'] as string, 10);
     }
     return counts;
+  },
+
+  async updateLogistics(
+    tenantId: string,
+    cardId: string,
+    fields: { shippingCost?: number | null; deliveryAddressId?: string | null },
+  ): Promise<KanbanCard | null> {
+    const setClauses: string[] = [];
+    const values: unknown[] = [tenantId, cardId];
+
+    if (fields.shippingCost !== undefined) {
+      values.push(fields.shippingCost);
+      setClauses.push(`shipping_cost = $${values.length}`);
+    }
+    if (fields.deliveryAddressId !== undefined) {
+      values.push(fields.deliveryAddressId);
+      setClauses.push(`delivery_address_id = $${values.length}`);
+    }
+
+    if (setClauses.length === 0) return this.getById(tenantId, cardId);
+
+    setClauses.push('updated_at = NOW()');
+
+    const result = await db.query<Record<string, unknown>>(
+      `UPDATE kanban_cards SET ${setClauses.join(', ')}
+       WHERE tenant_id = $1 AND id = $2
+       RETURNING id, tenant_id, external_client_id, assigned_user_id, status, origin, type,
+                 is_blocked, items, order_number, stock_decremented,
+                 delivery_address_id, logistics_type, shipping_cost,
+                 status_changed_at, last_time_alert_sent_at, created_at, updated_at`,
+      values,
+    );
+    const row = result.rows[0];
+    return row ? mapRow(row) : null;
+  },
+
+  async deleteCard(tenantId: string, cardId: string): Promise<boolean> {
+    const result = await db.query<Record<string, unknown>>(
+      `DELETE FROM kanban_cards WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, cardId],
+    );
+    return (result.rowCount ?? 0) > 0;
   },
 });

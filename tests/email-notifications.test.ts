@@ -1,6 +1,232 @@
 import { describe, it, expect, afterAll, beforeAll, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import pg from 'pg';
+import {
+  composeOrderCreatedEmail,
+  composeStatusChangedEmail,
+  composeQuoteEmail,
+} from '../src/services/email-composer.js';
+
+// ── Tests unitarios de composers ─────────────────────────────────────────────
+
+describe('composeOrderCreatedEmail — unit', () => {
+  it('incluye precio unitario por artículo cuando se proporciona unitPriceAfterDiscount', () => {
+    const { body } = composeOrderCreatedEmail('ORD-001', 'Mi Empresa', [
+      { name: 'Tornillo M8', quantity: 10, unitPriceAfterDiscount: 2.50 },
+    ]);
+    expect(body).toContain('$2.50');
+  });
+
+  it('incluye línea Total cuando unitPriceAfterDiscount > 0', () => {
+    const { body } = composeOrderCreatedEmail('ORD-001', 'Mi Empresa', [
+      { name: 'Tornillo M8', quantity: 10, unitPriceAfterDiscount: 2.50 },
+      { name: 'Tuerca M8', quantity: 5, unitPriceAfterDiscount: 1.00 },
+    ]);
+    // 10*2.50 + 5*1.00 = 30.00
+    expect(body).toContain('Total');
+    expect(body).toContain('$30.00');
+  });
+
+  it('omite precio y total cuando unitPriceAfterDiscount es 0 o ausente', () => {
+    const { body } = composeOrderCreatedEmail('ORD-002', 'Mi Empresa', [
+      { name: 'Artículo sin precio', quantity: 3 },
+    ]);
+    expect(body).not.toContain('class="total-row"');
+    expect(body).not.toContain('Subtotal');
+  });
+
+  it('mantiene la nota de ajuste de stock junto con precios', () => {
+    const { body } = composeOrderCreatedEmail('ORD-003', 'Mi Empresa', [
+      { name: 'Artículo', quantity: 2, requestedQuantity: 5, unitPriceAfterDiscount: 10.00 },
+    ]);
+    expect(body).toContain('ajustados');
+    expect(body).toContain('$20.00');
+  });
+});
+
+describe('composeStatusChangedEmail — unit', () => {
+  it('incluye precio unitario por artículo cuando unitPriceAfterDiscount > 0', () => {
+    const { body } = composeStatusChangedEmail('ORD-010', 'done', [
+      { name: 'Widget', quantity: 4, unitPriceAfterDiscount: 15.75 },
+    ]);
+    expect(body).toContain('$15.75');
+  });
+
+  it('incluye Total cuando hay precios disponibles', () => {
+    const { body } = composeStatusChangedEmail('ORD-010', 'done', [
+      { name: 'Widget A', quantity: 2, unitPriceAfterDiscount: 10.00 },
+      { name: 'Widget B', quantity: 3, unitPriceAfterDiscount: 5.00 },
+    ]);
+    // 2*10 + 3*5 = 35.00
+    expect(body).toContain('Total');
+    expect(body).toContain('$35.00');
+  });
+
+  it('omite precio y total cuando ítems no tienen precio', () => {
+    const { body } = composeStatusChangedEmail('ORD-011', 'todo', [
+      { name: 'Artículo sin precio', quantity: 1 },
+    ]);
+    expect(body).not.toContain('class="total-row"');
+    expect(body).not.toContain('Subtotal');
+  });
+});
+
+describe('composeQuoteEmail — unit', () => {
+  it('incluye Total cuando los ítems tienen precio', () => {
+    const { body } = composeQuoteEmail('COT-001', 'Mi Empresa', [
+      { name: 'Producto A', quantity: 3, unitPriceAfterDiscount: 20.00 },
+      { name: 'Producto B', quantity: 1, unitPriceAfterDiscount: 50.00 },
+    ]);
+    // 3*20 + 1*50 = 110.00
+    expect(body).toContain('Total');
+    expect(body).toContain('$110.00');
+  });
+
+  it('omite Total cuando ningún ítem tiene precio', () => {
+    const { body } = composeQuoteEmail('COT-002', 'Mi Empresa', [
+      { name: 'Producto sin precio', quantity: 2 },
+    ]);
+    expect(body).not.toContain('class="total-row"');
+  });
+
+  it('usa unitPrice como fallback cuando no hay unitPriceAfterDiscount', () => {
+    const { body } = composeQuoteEmail('COT-003', 'Mi Empresa', [
+      { name: 'Producto', quantity: 2, unitPrice: 30.00 },
+    ]);
+    expect(body).toContain('Total');
+    expect(body).toContain('$60.00');
+  });
+});
+
+// ── Tests de formato HTML ─────────────────────────────────────────────────────
+
+describe('composeOrderCreatedEmail — formato HTML', () => {
+  it('es un documento HTML válido con estructura de email-card', () => {
+    const { body } = composeOrderCreatedEmail('ORD-001', 'Mi Empresa', [
+      { name: 'Tornillo M8', quantity: 10, unitPriceAfterDiscount: 2.50 },
+    ]);
+    expect(body).toContain('<!DOCTYPE html>');
+    expect(body).toContain('class="email-card"');
+    expect(body).toContain('StockPilot');
+  });
+
+  it('incluye número de orden en el body', () => {
+    const { body } = composeOrderCreatedEmail('ORD-042', 'Mi Empresa', [
+      { name: 'Item', quantity: 1 },
+    ]);
+    expect(body).toContain('#ORD-042');
+  });
+
+  it('tabla con encabezados Cant. y Subtotal cuando hay precios', () => {
+    const { body } = composeOrderCreatedEmail('ORD-001', 'Mi Empresa', [
+      { name: 'Tornillo M8', quantity: 10, unitPriceAfterDiscount: 2.50 },
+    ]);
+    expect(body).toContain('Cant.');
+    expect(body).toContain('Subtotal');
+    // subtotal = 10 * 2.50 = 25.00
+    expect(body).toContain('$25.00');
+  });
+
+  it('sin columnas de precio cuando no hay precios', () => {
+    const { body } = composeOrderCreatedEmail('ORD-002', 'Mi Empresa', [
+      { name: 'Artículo sin precio', quantity: 3 },
+    ]);
+    expect(body).not.toContain('Cant.');
+    expect(body).not.toContain('Subtotal');
+    expect(body).toContain('Artículo sin precio');
+    expect(body).toContain('>3<');
+  });
+
+  it('nota de ajuste visible cuando hay diferencia de cantidad', () => {
+    const { body } = composeOrderCreatedEmail('ORD-003', 'Mi Empresa', [
+      { name: 'Artículo', quantity: 2, requestedQuantity: 5 },
+    ]);
+    expect(body).toContain('alert-note');
+    expect(body).toContain('ajustados');
+  });
+
+  it('escapa HTML en nombres de artículo', () => {
+    const { body } = composeOrderCreatedEmail('ORD-005', 'Mi Empresa', [
+      { name: '<script>alert(1)</script>', quantity: 1 },
+    ]);
+    expect(body).not.toContain('<script>');
+    expect(body).toContain('&lt;script&gt;');
+  });
+});
+
+describe('composeStatusChangedEmail — formato HTML', () => {
+  it('es un documento HTML con badge de estado', () => {
+    const { body } = composeStatusChangedEmail('ORD-010', 'done', [
+      { name: 'Widget', quantity: 1 },
+    ]);
+    expect(body).toContain('<!DOCTYPE html>');
+    expect(body).toContain('class="badge"');
+    expect(body).toContain('Entregado');
+  });
+
+  it('badge con color verde para done', () => {
+    const { body } = composeStatusChangedEmail('ORD-010', 'done', [
+      { name: 'Widget', quantity: 1 },
+    ]);
+    expect(body).toContain('#16A34A');
+  });
+
+  it('badge con color rojo para canceled', () => {
+    const { body } = composeStatusChangedEmail('ORD-010', 'canceled', [
+      { name: 'Widget', quantity: 1 },
+    ]);
+    expect(body).toContain('#DC2626');
+  });
+
+  it('mensaje contextual para done', () => {
+    const { body } = composeStatusChangedEmail('ORD-010', 'done', [
+      { name: 'Widget', quantity: 1 },
+    ]);
+    expect(body).toContain('entregado exitosamente');
+  });
+
+  it('mensaje contextual para canceled', () => {
+    const { body } = composeStatusChangedEmail('ORD-011', 'canceled', [
+      { name: 'Widget', quantity: 1 },
+    ]);
+    expect(body).toContain('cancelado');
+  });
+
+  it('tabla con Subtotal cuando hay precios', () => {
+    const { body } = composeStatusChangedEmail('ORD-010', 'done', [
+      { name: 'Widget', quantity: 4, unitPriceAfterDiscount: 15.75 },
+    ]);
+    expect(body).toContain('Subtotal');
+    // 4 * 15.75 = 63.00
+    expect(body).toContain('$63.00');
+  });
+});
+
+describe('composeQuoteEmail — formato HTML', () => {
+  it('es un documento HTML con número de cotización', () => {
+    const { body } = composeQuoteEmail('COT-018', 'Mi Empresa', [
+      { name: 'Producto', quantity: 1, unitPriceAfterDiscount: 10.00 },
+    ]);
+    expect(body).toContain('<!DOCTYPE html>');
+    expect(body).toContain('#COT-018');
+  });
+
+  it('tabla con Subtotal y totales correctos', () => {
+    const { body } = composeQuoteEmail('COT-001', 'Mi Empresa', [
+      { name: 'Cable THW', quantity: 500, unitPriceAfterDiscount: 4.80 },
+    ]);
+    expect(body).toContain('Subtotal');
+    // 500 * 4.80 = 2400.00
+    expect(body).toContain('$2400.00');
+  });
+
+  it('incluye nombre del emisor', () => {
+    const { body } = composeQuoteEmail('COT-001', 'Empresa XYZ', [
+      { name: 'Producto', quantity: 1, unitPriceAfterDiscount: 10.00 },
+    ]);
+    expect(body).toContain('Empresa XYZ');
+  });
+});
 
 // Mock email-queue.service before importing app so fire-and-forget uses the mock
 vi.mock('../src/services/email-queue.service.js', () => ({
@@ -132,6 +358,44 @@ describe('Email Notifications — integración', () => {
     expect(enqueueSpy.mock.calls[0]![0]!.subject).toContain('recibido');
   });
 
+  // ── AC-1b: Body del correo incluye precio y total ────────────────────────
+
+  it('AC-1b: correo de pedido creado incluye precio unitario y total en body cuando ítem tiene precio', async () => {
+    // Crear ítem con precio de lista (sin tier, se usa precio de lista con descuento 0)
+    const pricedSku = `SKU-PRICE-${Date.now()}`;
+    const invRes = await request(app)
+      .post('/api/v1/inventory-items')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        sku: pricedSku,
+        name: 'Artículo con Precio',
+        quantity: 50,
+        warningThreshold: 5,
+        criticalThreshold: 2,
+        safeThreshold: 1,
+        price: 30.00,
+      });
+    expect(invRes.status).toBe(201);
+
+    vi.mocked(emailQueueService.enqueueEmail).mockClear();
+
+    // Cliente sin tier: precio = price * (1 - 0/100) = 30.00; qty=3 → total=90.00
+    const res = await request(app)
+      .post('/api/v1/orders')
+      .set('Authorization', `Bearer ${b2bTokenWithEmail}`)
+      .send({ items: [{ sku: pricedSku, quantity: 3 }] });
+    expect(res.status).toBe(201);
+
+    await new Promise(resolve => setTimeout(resolve, 150));
+
+    const enqueueSpy = vi.mocked(emailQueueService.enqueueEmail);
+    expect(enqueueSpy).toHaveBeenCalledOnce();
+    const emailBody = enqueueSpy.mock.calls[0]![0]!.body as string;
+    expect(emailBody).toContain('$30.00');
+    expect(emailBody).toContain('Total');
+    expect(emailBody).toContain('$90.00');
+  });
+
   // ── AC-3: Descarte silencioso cuando cliente no tiene email ───────────────
 
   it('AC-3: crea pedido B2B sin encolar correo cuando cliente no tiene email', async () => {
@@ -208,10 +472,13 @@ describe('Email Notifications — integración', () => {
       .patch(`/api/v1/kanban-cards/${cardId}/status`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ status: 'new' });
+    await new Promise(resolve => setTimeout(resolve, 100));
     await request(app)
       .patch(`/api/v1/kanban-cards/${cardId}/status`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ status: 'todo' });
+    // Esperar a que el fire-and-forget de todo se complete antes de limpiar
+    await new Promise(resolve => setTimeout(resolve, 100));
 
     vi.mocked(emailQueueService.enqueueEmail).mockClear();
 

@@ -36,3 +36,12 @@ export async function getOperativoWidgets(req: Request, res: Response, next: Nex
     next(e);
   }
 }
+
+export async function getTierProximity(req: Request, res: Response, next: NextFunction) {
+  try {
+    const data = await dashboardService.getTierProximity(req.tenant!.id);
+    res.json({ data });
+  } catch (e) {
+    next(e);
+  }
+}

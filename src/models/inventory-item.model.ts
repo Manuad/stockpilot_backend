@@ -6,7 +6,10 @@ export interface InventoryItem {
   sku: string;
   name: string;
   description?: string;
+  price: number;
+  cost: number;
   quantity: number;
+  committedQuantity: number;
   warningThreshold: number;
   criticalThreshold: number;
   safeThreshold: number;
@@ -20,6 +23,8 @@ export interface CreateInventoryItemDto {
   sku: string;
   name: string;
   description?: string;
+  price?: number;
+  cost?: number;
   quantity?: number;
   warningThreshold: number;
   criticalThreshold: number;
@@ -29,6 +34,8 @@ export interface CreateInventoryItemDto {
 export interface UpdateInventoryItemDto {
   name?: string;
   description?: string;
+  price?: number;
+  cost?: number;
   warningThreshold?: number;
   criticalThreshold?: number;
   safeThreshold?: number;

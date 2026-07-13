@@ -1,5 +1,5 @@
 import type { DbClient } from './base.repository.js';
-import type { TopClient, DeadStockItem, StockAlert, BacklogStaleCard, InactiveTokenClient, AssignedCard, CampaignSignal } from '../models/dashboard.model.js';
+import type { TopClient, DeadStockItem, StockAlert, BacklogStaleCard, InactiveTokenClient, AssignedCard, CampaignSignal, TierProximityItem } from '../models/dashboard.model.js';
 
 interface PeriodRow {
   cards_done: string;
@@ -209,6 +209,49 @@ export const dashboardRepository = (db: DbClient) => ({
       orderNumber: r.order_number,
       isBlocked: r.is_blocked,
       createdAt: r.created_at,
+    }));
+  },
+
+  async getTierProximity(tenantId: string): Promise<TierProximityItem[]> {
+    interface TierProximityRow {
+      client_id: string;
+      client_name: string;
+      current_tier_name: string | null;
+      next_tier_name: string;
+      amount_remaining: string;
+    }
+    const result = await db.query<TierProximityRow>(
+      `SELECT
+        ec.id                                  AS client_id,
+        ec.name                                AS client_name,
+        ct.name                                AS current_tier_name,
+        next_tier.name                         AS next_tier_name,
+        (next_tier.min_bimonthly_consumption
+          - ec.bimonthly_consumption)::numeric AS amount_remaining
+      FROM external_clients ec
+      CROSS JOIN LATERAL (
+        SELECT id, name, min_bimonthly_consumption
+        FROM customer_tiers
+        WHERE tenant_id = $1
+          AND min_bimonthly_consumption > ec.bimonthly_consumption
+        ORDER BY min_bimonthly_consumption ASC
+        LIMIT 1
+      ) next_tier
+      LEFT JOIN customer_tiers ct ON ct.id = ec.customer_tier_id
+      JOIN tenants t ON t.id = $1
+      WHERE ec.tenant_id = $1
+        AND ec.is_active = true
+        AND ec.bimonthly_consumption > 0
+        AND (next_tier.min_bimonthly_consumption - ec.bimonthly_consumption) <= t.tier_proximity_threshold
+      ORDER BY amount_remaining ASC`,
+      [tenantId],
+    );
+    return result.rows.map(r => ({
+      clientId: r.client_id,
+      clientName: r.client_name,
+      currentTierName: r.current_tier_name ?? null,
+      nextTierName: r.next_tier_name,
+      amountRemaining: parseFloat(r.amount_remaining),
     }));
   },
 
