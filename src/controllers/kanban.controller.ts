@@ -240,3 +240,16 @@ export async function deleteKanbanCard(req: Request, res: Response, next: NextFu
     next(e);
   }
 }
+
+export async function getRemision(req: Request, res: Response, next: NextFunction) {
+  try {
+    const tenantId = req.tenant!.id;
+    const actorId = req.tenant!.actorId;
+    const cardId = req.params['id'] as string;
+
+    const html = await kanbanService.generateRemision(tenantId, cardId, actorId);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8').send(html);
+  } catch (e) {
+    next(e);
+  }
+}

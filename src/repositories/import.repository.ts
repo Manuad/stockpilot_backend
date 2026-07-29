@@ -19,6 +19,7 @@ function mapRow(row: Record<string, unknown>): InventoryItem {
     tenantId: row['tenant_id'] as string,
     sku: row['sku'] as string,
     name: row['name'] as string,
+    unit: (row['unit'] as string | null) ?? 'caja',
     price: parseFloat((row['price'] as string | number | null | undefined) as string) || 0,
     cost: parseFloat((row['cost'] as string | number | null | undefined) as string) || 0,
     quantity: row['quantity'] as number,

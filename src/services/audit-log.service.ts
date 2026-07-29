@@ -28,6 +28,10 @@ function summarizePayload(action: string, payload: Record<string, unknown>): str
     const targetTenantId = payload['targetTenantId'] as string | undefined;
     return `Impersonación de tenant ${targetTenantId ?? '–'}`;
   }
+  if (action === 'remision_printed') {
+    const orderNumber = payload['orderNumber'] as string | undefined;
+    return `Remisión del pedido #${orderNumber ?? '–'}`;
+  }
   const str = JSON.stringify(payload);
   return str.length > 120 ? str.slice(0, 117) + '...' : str;
 }

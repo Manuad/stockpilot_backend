@@ -1,10 +1,11 @@
 import { Router } from 'express';
-import { listCards, getCard, createCard, moveCard, assignCard, confirmQuote, rejectQuote, deleteKanbanCard, updateKanbanCardLogistics, sendQuoteEmail } from '../controllers/kanban.controller.js';
+import { listCards, getCard, createCard, moveCard, assignCard, confirmQuote, rejectQuote, deleteKanbanCard, updateKanbanCardLogistics, sendQuoteEmail, getRemision } from '../controllers/kanban.controller.js';
 import { requireRole } from '../middlewares/role-check.js';
 
 export const kanbanRouter = Router();
 
 kanbanRouter.get('/', listCards);
+kanbanRouter.get('/:id/remision', requireRole('operativo', 'admin', 'super_admin', 'godmode'), getRemision);
 kanbanRouter.get('/:id', getCard);
 kanbanRouter.post('/', requireRole('operativo', 'admin', 'super_admin', 'godmode'), createCard);
 kanbanRouter.patch('/:id/assign', requireRole('operativo', 'admin', 'super_admin', 'godmode'), assignCard);

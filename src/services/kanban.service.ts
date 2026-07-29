@@ -14,6 +14,8 @@ import { emailQueueService } from './email-queue.service.js';
 import { composeStatusChangedEmail, composeQuoteEmail } from './email-composer.js';
 import { recalculateBimonthlyConsumption, checkAndCreateSuggestion } from './bimonthly-tier.service.js';
 import type { KanbanCard, KanbanCardCompact, KanbanCardDetail, KanbanCardItem, KanbanStatus } from '../models/kanban-card.model.js';
+import { buildRemisionHtml } from '../utils/remision-html.js';
+import type { RemisionData } from '../utils/remision-html.js';
 
 function applyDiscount(price: number, discountPct: number): number {
   return Math.round(price * (1 - discountPct / 100) * 100) / 100;
@@ -172,11 +174,13 @@ export const kanbanService = {
             if (!inv) return item;
             const { unitPrice, unitPriceAfterDiscount, appliedCost, appliedMarkup } = resolveUnitPrice(inv, clientTier);
             // Si super_admin envía precio manual, usarlo
-            const manualPrice = itemId && input.manualItemPrices?.[itemId];
+            const manualPrice = itemId ? input.manualItemPrices?.[itemId] : undefined;
             return {
               ...item,
+              sku: inv.sku,
+              unit: inv.unit ?? 'caja',
               unitPrice,
-              unitPriceAfterDiscount: manualPrice ?? unitPriceAfterDiscount,
+              unitPriceAfterDiscount: manualPrice !== undefined ? manualPrice : unitPriceAfterDiscount,
               ...(appliedCost !== null ? { appliedCost, appliedMarkup } : {}),
             };
           }),
@@ -726,6 +730,60 @@ export const kanbanService = {
 
     const { subject, body } = composeQuoteEmail(card.orderNumber, tenantName, card.items);
     await emailQueueService.enqueueEmail({ tenantId, to: recipientEmail, subject, body, orderId: card.id });
+  },
+
+  async generateRemision(tenantId: string, cardId: string, actorId: string): Promise<string> {
+    const cardRepo = kanbanCardRepository(db);
+    const card = await cardRepo.getById(tenantId, cardId);
+    if (!card) {
+      throw Object.assign(new Error('No se encontró la tarjeta solicitada.'), { code: 'NOT_FOUND', status: 404 });
+    }
+    if (card.tenantId !== tenantId) {
+      throw Object.assign(new Error('No autorizado.'), { code: 'FORBIDDEN', status: 403 });
+    }
+
+    let client: RemisionData['client'] = null;
+    if (card.externalClientId) {
+      const clientRecord = await clientRepository(db).findById(tenantId, card.externalClientId);
+      if (clientRecord) {
+        client = {
+          name: clientRecord.name || null,
+          rfc: clientRecord.rfc || null,
+          fiscalAddress: clientRecord.fiscalAddress || null,
+          phone1: clientRecord.phone1 || null,
+        };
+      }
+    }
+
+    const tenantResult = await db.query<{ name: string }>(
+      'SELECT name FROM tenants WHERE id = $1',
+      [tenantId],
+    );
+    const tenantName = tenantResult.rows[0]?.name ?? tenantId;
+
+    await auditLogRepository(db).insert(tenantId, {
+      actorId,
+      action: 'remision_printed',
+      payload: { cardId, orderNumber: card.orderNumber, clientId: card.externalClientId },
+    });
+
+    const items: RemisionData['items'] = card.items.map(item => ({
+      sku: (item['sku'] as string | undefined) ?? '',
+      name: item.name,
+      unit: (item['unit'] as string | undefined) ?? 'caja',
+      quantity: item.quantity,
+      unitPriceAfterDiscount: (item['unitPriceAfterDiscount'] as number | undefined) ?? 0,
+    }));
+
+    const data: RemisionData = {
+      orderNumber: card.orderNumber,
+      generatedAt: new Date().toLocaleDateString('es-MX'),
+      tenantName,
+      client,
+      items,
+    };
+
+    return buildRemisionHtml(data);
   },
 
   async deleteCard(

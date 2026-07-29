@@ -4,8 +4,15 @@ export type KanbanType = 'order' | 'quote';
 export type LogisticsType = 'client' | 'tenant';
 
 export interface KanbanCardItem {
-  name: string;
-  quantity: number;
+  itemId?:                  string;
+  name:                    string;
+  sku?:                    string;
+  unit?:                   string;
+  quantity:                number;
+  unitPrice?:              number;
+  unitPriceAfterDiscount?: number;
+  appliedCost?:            number | null;
+  appliedMarkup?:          number | null;
   [key: string]: unknown;
 }
 

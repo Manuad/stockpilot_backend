@@ -5,6 +5,7 @@ export interface InventoryItem {
   tenantId: string;
   sku: string;
   name: string;
+  unit: string;
   description?: string;
   price: number;
   cost: number;
